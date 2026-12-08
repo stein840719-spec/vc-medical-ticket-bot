@@ -219,6 +219,15 @@ async def on_ready(): print(f'VC Ticket Bot online: {bot.user}',flush=True)
 async def on_member_join(member):
     if member.guild.id != GUILD.id or member.bot:
         return
+    # Automatische Bürgerrolle für neue Mitglieder
+    citizen_role = discord.utils.get(member.guild.roles, name='VC Bürger')
+    if citizen_role is None:
+        logging.warning('Rolle VC Bürger nicht gefunden.')
+    else:
+        try:
+            await member.add_roles(citizen_role, reason='Automatische Bürgerrolle beim Serverbeitritt')
+        except discord.HTTPException:
+            logging.exception('Rolle VC Bürger konnte nicht vergeben werden')
     channel_id = os.getenv('WELCOME_CHANNEL_ID', '').strip()
     if channel_id:
         channel = member.guild.get_channel(int(channel_id)) if channel_id.isdecimal() else None
