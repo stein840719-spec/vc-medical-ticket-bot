@@ -9,6 +9,7 @@ ROLES = ['01 - Chief of Medic','02 - Deputy Chief of Medic','03 - Medical Direct
 lock = asyncio.Lock()
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = True
 
 def staff(guild, kind):
     return [r for r in guild.roles if r.name in ROLES[:KINDS[kind][1]]]
@@ -212,5 +213,39 @@ async def abmeldungpanel(i: discord.Interaction):
 
 @bot.event
 async def on_ready(): print(f'VC Ticket Bot online: {bot.user}',flush=True)
+
+# Automatische Begrüßung (unabhängig von Tickets und Abmeldungen)
+@bot.event
+async def on_member_join(member):
+    if member.guild.id != GUILD.id or member.bot:
+        return
+    channel_id = os.getenv('WELCOME_CHANNEL_ID', '').strip()
+    if channel_id:
+        channel = member.guild.get_channel(int(channel_id)) if channel_id.isdecimal() else None
+    else:
+        channel = discord.utils.get(member.guild.text_channels, name='willkommen')
+        if channel is None:
+            matches = [ch for ch in member.guild.text_channels if ch.name.lower().endswith(('・willkommen', '┃willkommen', '│willkommen', '-willkommen', '｜willkommen'))]
+            channel = matches[0] if len(matches) == 1 else None
+    if not isinstance(channel, discord.TextChannel):
+        logging.warning('Willkommenskanal nicht eindeutig gefunden. WELCOME_CHANNEL_ID setzen.')
+        return
+    embed = discord.Embed(
+        title='🚑 Herzlich willkommen!',
+        description=f'Hallo {member.mention} 👋\n\nWillkommen auf dem Discord vom **Vice City Medical Department**.\n\nSchön, dass Du da bist! ❤️\n\n━━━━━━━━━━━━━━━━━━━\n**Retten • Helfen • Leben schützen**',
+        color=0xb91c1c,
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text='Vice City Medical Department | Willkommen')
+    image_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'willkommen.webp')
+    try:
+        with open(image_path, 'rb') as image_file:
+            embed.set_image(url='attachment://willkommen.webp')
+            await channel.send(content=member.mention, embed=embed,
+                               file=discord.File(image_file, filename='willkommen.webp'),
+                               allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
+    except (OSError, discord.HTTPException):
+        logging.exception('Willkommensnachricht konnte nicht gesendet werden')
 
 bot.run(os.environ['DISCORD_TOKEN'])
