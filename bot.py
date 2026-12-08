@@ -110,9 +110,81 @@ class Controls(discord.ui.View):
         if not data or not allowed(i,data[1]): return await i.response.send_message('Nur zuständige Mitarbeiter können schließen.',ephemeral=True)
         await i.response.send_message('Ticket archivieren und löschen?',view=Confirm(i.user.id),ephemeral=True)
 
+# Abmeldesystem (unabhängig vom bestehenden Ticketsystem)
+from datetime import datetime
+import logging
+
+ABSENCE_ROLES = ROLES + ['06 - Notfallsanitäter', '07 - Rettungssanitäter', '08 - Auszubildender', '08 - Auszubildener']
+
+def absence_member(i):
+    return isinstance(i.user, discord.Member) and any(r.name in ABSENCE_ROLES for r in i.user.roles)
+
+async def absence_channel(g):
+    leaders = [r for r in g.roles if r.name in ROLES[:3]]
+    if not leaders:
+        raise RuntimeError('Keine Direktionsrollen gefunden')
+    ow = {g.default_role: discord.PermissionOverwrite(view_channel=False),
+          g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_channels=True)}
+    ow.update({r: discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=True) for r in leaders})
+    c = discord.utils.get(g.categories, name='🔒 ABMELDUNGSVERWALTUNG')
+    if c is None:
+        c = await g.create_category('🔒 ABMELDUNGSVERWALTUNG', overwrites=ow)
+    else:
+        await c.edit(overwrites=ow)
+    ch = discord.utils.get(c.text_channels, name='abmeldungen-eingang')
+    if ch is None:
+        ch = await c.create_text_channel('abmeldungen-eingang', overwrites=ow)
+    else:
+        await ch.edit(overwrites=ow)
+    return ch, leaders
+
+class AbsenceModal(discord.ui.Modal, title='Abmeldung – VC Medical'):
+    start = discord.ui.TextInput(label='Abwesend von', placeholder='TT.MM.JJJJ', min_length=10, max_length=10)
+    end = discord.ui.TextInput(label='Abwesend bis', placeholder='TT.MM.JJJJ', min_length=10, max_length=10)
+    reason = discord.ui.TextInput(label='Grund der Abmeldung', style=discord.TextStyle.paragraph, max_length=1000)
+
+    async def on_submit(self, i):
+        if not absence_member(i):
+            return await i.response.send_message('Nur Mitarbeiter dürfen Abmeldungen einreichen.', ephemeral=True)
+        try:
+            dates = [self.start.value.strip(), self.end.value.strip()]
+            if not all(re.fullmatch(r'\d{2}\.\d{2}\.\d{4}', d) for d in dates):
+                raise ValueError()
+            start, end = [datetime.strptime(d, '%d.%m.%Y').date() for d in dates]
+            if end < start or not self.reason.value.strip():
+                raise ValueError()
+        except ValueError:
+            return await i.response.send_message('Bitte gültige Daten im Format TT.MM.JJJJ eingeben. Das Enddatum darf nicht vor dem Startdatum liegen. Ein Grund ist erforderlich.', ephemeral=True)
+        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            async with lock:
+                ch, leaders = await absence_channel(i.guild)
+                rank = next((name for name in ABSENCE_ROLES if any(r.name == name for r in i.user.roles)), 'Unbekannt')
+                e = discord.Embed(title='📅 Neue dienstliche Abmeldung', color=0xb91c1c, timestamp=discord.utils.utcnow())
+                e.add_field(name='Mitarbeiter', value=f'{i.user.mention} ({i.user.id})', inline=False)
+                e.add_field(name='Dienstgrad', value=rank, inline=False)
+                e.add_field(name='Von', value=start.strftime('%d.%m.%Y'))
+                e.add_field(name='Bis (einschließlich)', value=end.strftime('%d.%m.%Y'))
+                e.add_field(name='Grund', value=self.reason.value.strip(), inline=False)
+                e.set_footer(text='VC Medical Department | Personalverwaltung')
+                await ch.send(' '.join(r.mention for r in leaders), embed=e, allowed_mentions=discord.AllowedMentions(roles=leaders, users=False, everyone=False))
+        except Exception:
+            logging.exception('Abmeldung konnte nicht gespeichert werden')
+            return await i.followup.send('Abmeldung konnte nicht gespeichert werden. Bitte kontaktiere die Direktion.', ephemeral=True)
+        await i.followup.send('Deine Abmeldung wurde erfolgreich an die Direktion weitergeleitet.', ephemeral=True)
+
+class AbsencePanel(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='ABMELDUNG einreichen', emoji='📅', style=discord.ButtonStyle.primary, custom_id='vc:absence:v1')
+    async def submit_absence(self, i, b):
+        if not absence_member(i):
+            return await i.response.send_message('Nur Mitarbeiter der Ränge 01–08 dürfen Abmeldungen einreichen.', ephemeral=True)
+        await i.response.send_modal(AbsenceModal())
+
+
 class Bot(commands.Bot):
     async def setup_hook(self):
-        self.add_view(Panel()); self.add_view(Controls()); await self.tree.sync(guild=GUILD)
+        self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD)
 
 bot=Bot(command_prefix='!',intents=intents)
 @bot.tree.command(name='ticketpanel',description='Ticket-Panel in diesem Kanal veröffentlichen',guild=GUILD)
@@ -123,6 +195,20 @@ async def ticketpanel(i:discord.Interaction):
     await logs(i.guild)
     await i.channel.send(embed=discord.Embed(title='🚑 VC Medical Department | Bürgerservice',description='📋 **Bewerbung** – Werde Teil unseres Teams.\n\n❓ **Fragen** – Wir helfen dir weiter.\n\n⚠️ **Beschwerden** – Vertraulich an die Direktion.\n\nBitte erstelle keine Tickets für akute Notfälle.',color=0xb91c1c),view=Panel())
     await i.followup.send('Panel erstellt.',ephemeral=True)
+
+@bot.tree.command(name='abmeldungpanel', description='Abmelde-Panel in diesem Kanal veröffentlichen', guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def abmeldungpanel(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    try:
+        async with lock:
+            await absence_channel(i.guild)
+        await i.channel.send(embed=discord.Embed(title='📅 Dienstliche Abmeldung | VC Medical Department', description='Solltest du für einen bestimmten Zeitraum nicht am Dienstbetrieb teilnehmen können, reiche hier deine Abmeldung ein.\n\nDeine Abmeldung wird vertraulich an die Direktion weitergeleitet.', color=0xb91c1c), view=AbsencePanel())
+    except Exception:
+        logging.exception('Abmelde-Panel konnte nicht eingerichtet werden')
+        return await i.followup.send('Einrichtung fehlgeschlagen. Bitte Bot-Berechtigungen und Direktionsrollen prüfen.', ephemeral=True)
+    await i.followup.send('Abmelde-Panel erstellt.', ephemeral=True)
 
 @bot.event
 async def on_ready(): print(f'VC Ticket Bot online: {bot.user}',flush=True)
