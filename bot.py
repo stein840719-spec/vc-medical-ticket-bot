@@ -185,7 +185,7 @@ class AbsencePanel(discord.ui.View):
 
 class Bot(commands.Bot):
     async def setup_hook(self):
-        self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD)
+        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD)
 
 bot=Bot(command_prefix='!',intents=intents)
 @bot.tree.command(name='ticketpanel',description='Ticket-Panel in diesem Kanal veröffentlichen',guild=GUILD)
@@ -328,5 +328,133 @@ async def statspanel(i: discord.Interaction, url: str):
         logging.exception('Serverstatistik konnte nicht eingerichtet werden')
         return await i.followup.send('Einrichtung fehlgeschlagen. Bitte Einladungslink und Bot-Berechtigungen prüfen.', ephemeral=True)
     await i.followup.send('Serverstatistik eingerichtet. Aktualisierung alle 10 Minuten.', ephemeral=True)
+
+# Stempeluhr – separate Erweiterung
+import sqlite3
+from datetime import timezone
+from zoneinfo import ZoneInfo
+
+CLOCK_DB = os.getenv('CLOCK_DB_PATH', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dienstzeiten.sqlite3'))
+clock_lock = asyncio.Lock()
+BERLIN = ZoneInfo('Europe/Berlin')
+
+def clock_db():
+    db = sqlite3.connect(CLOCK_DB)
+    db.execute('CREATE TABLE IF NOT EXISTS shifts (id INTEGER PRIMARY KEY, guild INTEGER, member INTEGER, start INTEGER NOT NULL, end INTEGER)')
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift ON shifts(guild, member) WHERE end IS NULL')
+    return db
+
+def clock_rows(g, u):
+    from contextlib import closing
+    with closing(clock_db()) as db:
+        return db.execute('SELECT start,end FROM shifts WHERE guild=? AND member=? ORDER BY start DESC,id DESC',(g,u)).fetchall()
+
+def clock_stamp(g,u,starting,now):
+    from contextlib import closing
+    with closing(clock_db()) as db, db:
+        if starting:
+            db.execute('INSERT INTO shifts(guild,member,start) VALUES(?,?,?)',(g,u,now))
+        else:
+            db.execute('UPDATE shifts SET end=? WHERE guild=? AND member=? AND end IS NULL',(now,g,u))
+
+def clock_format(t):
+    return datetime.fromtimestamp(t,timezone.utc).astimezone(BERLIN).strftime('%d.%m.%Y, %H:%M Uhr')
+
+def clock_duration(seconds):
+    minutes=max(0,seconds)//60
+    return f'{minutes//60} Std. {minutes%60:02d} Min.'
+
+def clock_roles(g):
+    return tuple(discord.utils.get(g.roles,name=n) for n in ('IM DIENST','AUSSER DIENST'))
+
+async def clock_action(i, action):
+    if not absence_member(i):
+        return await i.response.send_message('Nur Mitarbeiter der Ränge 01–08 dürfen die Stempeluhr nutzen.',ephemeral=True)
+    await i.response.defer(ephemeral=True,thinking=True)
+    async with clock_lock:
+        try:
+            rows=clock_rows(i.guild.id,i.user.id)
+            now=int(discord.utils.utcnow().timestamp())
+            active=next((s for s,e in rows if e is None),None)
+            if action=='times':
+                total=sum(max(0,(e if e is not None else now)-s) for s,e in rows)
+                embed=discord.Embed(title='📊 Deine Dienstzeiten',description=f'**Mitarbeiter:** {i.user.mention}\n**Status:** '+('🟢 Im Dienst' if active is not None else '🔴 Außer Dienst'),color=0xb91c1c)
+                lines=[]
+                for s,e in rows:
+                    lines.append(f'{clock_format(s)} – {clock_format(e) if e is not None else "läuft"} | {clock_duration((e if e is not None else now)-s)}')
+                for line in lines[:15]:
+                    embed.add_field(name='Dienstzeit',value=line,inline=False)
+                embed.add_field(name='Gesamtzeit (alle Dienste)',value=clock_duration(total),inline=False)
+                embed.set_footer(text='VC Medical Department | Zeiterfassung • Europe/Berlin')
+                kwargs={}
+                if len(lines)>15:
+                    kwargs['file']=discord.File(io.BytesIO(('\n'.join(lines)+'\n\nGesamtzeit: '+clock_duration(total)).encode('utf-8')),filename='dienstzeiten.txt')
+                return await i.followup.send(embed=embed,ephemeral=True,**kwargs)
+            starting=action=='in'
+            if starting == (active is not None):
+                return await i.followup.send('Du bist bereits im Dienst.' if starting else 'Du bist nicht eingestempelt.',ephemeral=True)
+            on,off=clock_roles(i.guild)
+            if not on or not off or not i.guild.me.guild_permissions.manage_roles or any(r.managed or r>=i.guild.me.top_role for r in (on,off)):
+                return await i.followup.send('Dienstrollen fehlen oder der Bot darf sie nicht verwalten. Bitte die Direktion kontaktieren.',ephemeral=True)
+            target,other=(on,off) if starting else (off,on)
+            old=set(r.id for r in i.user.roles)
+            try:
+                await i.user.add_roles(target,reason='VC Stempeluhr')
+                await i.user.remove_roles(other,reason='VC Stempeluhr')
+                clock_stamp(i.guild.id,i.user.id,starting,now)
+            except Exception:
+                for r in (on,off):
+                    try:
+                        if r.id in old: await i.user.add_roles(r,reason='Stempeluhr Rollback')
+                        else: await i.user.remove_roles(r,reason='Stempeluhr Rollback')
+                    except discord.HTTPException: logging.exception('Dienstrollen Rollback fehlgeschlagen')
+                raise
+            embed=discord.Embed(title='🟢 Eingestempelt' if starting else '🔴 Ausgestempelt',color=0x2ecc71 if starting else 0xe74c3c)
+            embed.add_field(name='Dienstbeginn',value=clock_format(now if starting else active),inline=False)
+            if not starting:
+                embed.add_field(name='Dienstende',value=clock_format(now),inline=False)
+                embed.add_field(name='Dienstzeit',value=clock_duration(now-active),inline=False)
+            await i.followup.send(embed=embed,ephemeral=True)
+        except Exception:
+            logging.exception('Stempeluhr Fehler')
+            await i.followup.send('Stempeluhr konnte nicht ausgeführt werden. Bitte die Direktion kontaktieren.',ephemeral=True)
+
+class ClockIn(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='EINSTEMPELN',emoji='🟢',style=discord.ButtonStyle.success,custom_id='vc:clock:in')
+    async def stamp(self,i,b): await clock_action(i,'in')
+class ClockOut(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='AUSSTEMPELN',emoji='🔴',style=discord.ButtonStyle.danger,custom_id='vc:clock:out')
+    async def stamp(self,i,b): await clock_action(i,'out')
+class ClockTimes(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label='MEINE ZEITEN',emoji='📊',style=discord.ButtonStyle.primary,custom_id='vc:clock:times')
+    async def stamp(self,i,b): await clock_action(i,'times')
+
+@bot.tree.command(name='stempeluhrpanel',description='Drei Stempeluhr-Panels veröffentlichen',guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def stempeluhrpanel(i:discord.Interaction):
+    await i.response.defer(ephemeral=True,thinking=True)
+    specs=[('dienstanmeldung','🟢 Dienstanmeldung','Melde Dich zum Dienst an. Deine Dienstzeit beginnt mit dem Einstempeln.',0x2ecc71,ClockIn),('dienstabmeldung','🔴 Dienstabmeldung','Melde Dich nach Deinem Dienst ab. Deine Dienstzeit wird gespeichert.',0xe74c3c,ClockOut),('stempeluhr-zeiten','📊 Persönliche Dienstzeiten','Hier kannst Du Deine geleisteten Dienststunden privat einsehen.',0xb91c1c,ClockTimes)]
+    channels=[]
+    for name,*_ in specs:
+        matches=[ch for ch in i.guild.text_channels if ch.name==name or any(ch.name.endswith(sep+name) for sep in ('・','┃','│','-','｜'))]
+        if len(matches)!=1:
+            return await i.followup.send(f'Kanal {name} fehlt oder ist nicht eindeutig.',ephemeral=True)
+        channels.append(matches[0])
+    try:
+        for name,color in [('IM DIENST',0x2ecc71),('AUSSER DIENST',0xe74c3c)]:
+            if discord.utils.get(i.guild.roles,name=name) is None:
+                await i.guild.create_role(name=name,color=discord.Colour(color),reason='VC Stempeluhr')
+        for ch,(_,title,desc,color,view) in zip(channels,specs):
+            embed=discord.Embed(title=title,description='**Vice City Medical Department**\n\n'+desc,color=color)
+            embed.set_footer(text='VC Medical Department | Zeiterfassung')
+            await ch.send(embed=embed,view=view())
+    except Exception:
+        logging.exception('Stempeluhr Panel Fehler')
+        return await i.followup.send('Einrichtung fehlgeschlagen oder nur teilweise abgeschlossen. Berechtigungen prüfen.',ephemeral=True)
+    await i.followup.send('Stempeluhr-Panels erstellt. Bitte Rollenreihenfolge prüfen.',ephemeral=True)
 
 bot.run(os.environ['DISCORD_TOKEN'])
