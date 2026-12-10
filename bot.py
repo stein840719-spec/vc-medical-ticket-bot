@@ -257,4 +257,76 @@ async def on_member_join(member):
     except (OSError, discord.HTTPException):
         logging.exception('Willkommensnachricht konnte nicht gesendet werden')
 
+# Serverstatistik – eigenständige Erweiterung
+from discord.ext import tasks
+
+STATS_CATEGORY = '📊 SERVER STATISTIK'
+stats_lock = asyncio.Lock()
+
+async def update_stats(g, invite=None):
+    async with stats_lock:
+        c = discord.utils.get(g.categories, name=STATS_CATEGORY)
+        ow = {g.default_role: discord.PermissionOverwrite(view_channel=True, connect=False),
+              g.me: discord.PermissionOverwrite(view_channel=True, manage_channels=True, connect=False)}
+        if c is None:
+            if invite is None:
+                return
+            c = await g.create_category(STATS_CATEGORY, overwrites=ow, position=0)
+        if not g.chunked:
+            await g.chunk(cache=True)
+        humans = [m for m in g.members if not m.bot]
+        counts = [
+            ('🚑 Mitarbeiter:', sum(any(r.name in ABSENCE_ROLES for r in m.roles) for m in humans)),
+            ('🤖 Bots:', sum(m.bot for m in g.members)),
+            ('👥 Einwohner:', sum(any(r.name == 'VC Bürger' for r in m.roles) for m in humans)),
+            ('🎫 Offene Tickets:', sum(info(ch) is not None for ch in g.text_channels)),
+        ]
+        entries = [(prefix, f'{prefix} {n}') for prefix, n in counts]
+        entries.insert(3, ('🌐 ', f'🌐 {invite}' if invite else None))
+        for prefix, name in entries:
+            ch = next((v for v in c.voice_channels if v.name.startswith(prefix)), None)
+            if name is None:
+                continue
+            if ch is None:
+                await c.create_voice_channel(name, overwrites=ow)
+            elif ch.name != name:
+                await ch.edit(name=name, reason='VC Serverstatistik')
+
+@tasks.loop(minutes=10)
+async def stats_loop():
+    g = bot.get_guild(GUILD.id)
+    if g is not None:
+        try:
+            await update_stats(g)
+        except Exception:
+            logging.exception('Serverstatistik konnte nicht aktualisiert werden')
+
+@stats_loop.before_loop
+async def before_stats_loop():
+    await bot.wait_until_ready()
+
+@bot.listen('on_ready')
+async def start_stats_loop():
+    if not stats_loop.is_running():
+        stats_loop.start()
+
+@bot.tree.command(name='statspanel', description='Serverstatistik einrichten oder Einladungslink ändern', guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(url='Dauerhafter Discord-Einladungslink, z. B. https://discord.gg/ABC123')
+async def statspanel(i: discord.Interaction, url: str):
+    match = re.fullmatch(r'(?:https?://)?(?:discord\.gg/|discord(?:app)?\.com/invite/)([A-Za-z0-9-]{1,64})/?', url.strip(), re.IGNORECASE)
+    if not match:
+        return await i.response.send_message('Bitte einen gültigen Discord-Einladungslink eingeben.', ephemeral=True)
+    await i.response.defer(ephemeral=True, thinking=True)
+    try:
+        invite = await bot.fetch_invite(match.group(1))
+        if invite.guild is None or invite.guild.id != i.guild.id:
+            return await i.followup.send('Der Einladungslink gehört nicht zu diesem Server.', ephemeral=True)
+        await update_stats(i.guild, 'discord.gg/' + match.group(1))
+    except Exception:
+        logging.exception('Serverstatistik konnte nicht eingerichtet werden')
+        return await i.followup.send('Einrichtung fehlgeschlagen. Bitte Einladungslink und Bot-Berechtigungen prüfen.', ephemeral=True)
+    await i.followup.send('Serverstatistik eingerichtet. Aktualisierung alle 10 Minuten.', ephemeral=True)
+
 bot.run(os.environ['DISCORD_TOKEN'])
