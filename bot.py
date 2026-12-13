@@ -704,25 +704,45 @@ async def radio_ensure():
         channel = guild.get_channel(RADIO_CHANNEL_ID)
         if not isinstance(channel, discord.VoiceChannel):
             raise RuntimeError('Radio: Die konfigurierte ID ist kein Sprachkanal auf FreakyComedy.')
+        me = guild.me
+        if me is None:
+            return
+        perms = channel.permissions_for(me)
+        if not (perms.view_channel and perms.connect and perms.speak):
+            logging.error('Radio: Kanal ansehen, Verbinden oder Sprechen fehlt.')
+            return
         vc = guild.voice_client
         if vc and not vc.is_connected():
-            await vc.disconnect(force=True)
-            vc = None
+            # Discord kann sich selbst wieder verbinden; nicht sofort trennen.
+            logging.warning('Radio: Sprachverbindung unterbrochen; warte auf Discord-Reconnect.')
+            await asyncio.sleep(10)
+            if not vc.is_connected():
+                await vc.disconnect(force=True)
+                vc = None
         if vc is None:
-            vc = await channel.connect(timeout=20, reconnect=True, self_deaf=True)
+            vc = await channel.connect(timeout=30, reconnect=True, self_deaf=False, self_mute=False)
         elif vc.channel.id != channel.id:
             await vc.move_to(channel)
+        state = me.voice
+        if state and (state.self_mute or state.self_deaf):
+            await guild.change_voice_state(channel=channel, self_mute=False, self_deaf=False)
+        if state and state.mute:
+            logging.warning('Radio: Bot ist serverseitig stummgeschaltet. Bitte in Discord aufheben.')
         if vc.is_playing() or vc.is_paused():
             return
+        logging.info('Radio: Starte Sunshine Live; FFmpeg=%s, Lautstaerke=%s', radio_ffmpeg(), radio_volume)
         source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(
             RADIO_STREAM, executable=radio_ffmpeg(),
-            before_options='-nostdin -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+            before_options='-nostdin -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
             options='-vn'), volume=radio_volume)
         def finished(error):
             if error:
                 logging.error('Radio-Wiedergabe beendet: %s', error)
+            else:
+                logging.warning('Radio: Audio beendet; Neustart beim naechsten Check, sofern aktiviert.')
         try:
             vc.play(source, after=finished)
+            logging.info('Radio: Discord-Audioplayer gestartet.')
         except Exception:
             source.cleanup()
             raise
