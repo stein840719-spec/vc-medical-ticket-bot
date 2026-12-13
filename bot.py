@@ -677,4 +677,132 @@ async def start_tiktok_notifications():
     if not tt_live_loop.is_running():
         tt_live_loop.start()
 
+# --- FreakyComedy: Sunshine Live radio (v10) ---
+import shutil
+
+RADIO_CHANNEL_ID = 1581806160032301166
+RADIO_STREAM = 'https://stream.sunshine-live.de/live/mp3-128/stream.sunshine-live.de/'
+radio_enabled = True
+radio_volume = 0.5
+radio_lock = asyncio.Lock()
+radio_view_registered = False
+
+def radio_ffmpeg():
+    path = os.getenv('FFMPEG_PATH') or shutil.which('ffmpeg')
+    if path:
+        return path
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+async def radio_ensure():
+    async with radio_lock:
+        if not radio_enabled or not bot.is_ready():
+            return
+        guild = bot.get_guild(FREAKY_GUILD_ID)
+        if guild is None:
+            return
+        channel = guild.get_channel(RADIO_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            raise RuntimeError('Radio: Die konfigurierte ID ist kein Sprachkanal auf FreakyComedy.')
+        vc = guild.voice_client
+        if vc and not vc.is_connected():
+            await vc.disconnect(force=True)
+            vc = None
+        if vc is None:
+            vc = await channel.connect(timeout=20, reconnect=True, self_deaf=True)
+        elif vc.channel.id != channel.id:
+            await vc.move_to(channel)
+        if vc.is_playing() or vc.is_paused():
+            return
+        source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(
+            RADIO_STREAM, executable=radio_ffmpeg(),
+            before_options='-nostdin -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+            options='-vn'), volume=radio_volume)
+        def finished(error):
+            if error:
+                logging.error('Radio-Wiedergabe beendet: %s', error)
+        try:
+            vc.play(source, after=finished)
+        except Exception:
+            source.cleanup()
+            raise
+
+@tasks.loop(seconds=30)
+async def radio_loop():
+    try:
+        await radio_ensure()
+    except Exception:
+        logging.exception('Radio: Start/Wiederverbindung fehlgeschlagen')
+
+class RadioControls(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def interaction_check(self, i):
+        if i.guild_id != FREAKY_GUILD_ID or not isinstance(i.user, discord.Member) or not i.user.guild_permissions.administrator:
+            await i.response.send_message('Nur Administratoren von FreakyComedy dürfen das Radio steuern.', ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label='Starten', emoji='▶️', style=discord.ButtonStyle.success, custom_id='freaky:radio:start')
+    async def start(self, i, button):
+        global radio_enabled
+        await i.response.defer(ephemeral=True)
+        radio_enabled = True
+        try:
+            await radio_ensure()
+            await i.followup.send('📻 Radio aktiviert.', ephemeral=True)
+        except Exception:
+            logging.exception('Radio: manueller Start fehlgeschlagen')
+            await i.followup.send('Start fehlgeschlagen. Der Bot versucht es automatisch erneut. Bitte Logs prüfen.', ephemeral=True)
+
+    @discord.ui.button(label='Stoppen', emoji='⏹️', style=discord.ButtonStyle.danger, custom_id='freaky:radio:stop')
+    async def stop(self, i, button):
+        global radio_enabled
+        await i.response.defer(ephemeral=True)
+        radio_enabled = False
+        async with radio_lock:
+            if i.guild.voice_client:
+                await i.guild.voice_client.disconnect(force=True)
+        await i.followup.send('Radio gestoppt. Nach einem Bot-Neustart startet es wieder automatisch.', ephemeral=True)
+
+    async def change_volume(self, i, delta):
+        global radio_volume
+        async with radio_lock:
+            radio_volume = round(max(0.0, min(1.0, radio_volume + delta)), 2)
+            vc = i.guild.voice_client
+            if vc and isinstance(vc.source, discord.PCMVolumeTransformer):
+                vc.source.volume = radio_volume
+        await i.response.send_message(f'🔊 Lautstärke: {radio_volume:.0%}', ephemeral=True)
+
+    @discord.ui.button(label='Leiser', emoji='🔉', custom_id='freaky:radio:down')
+    async def down(self, i, button):
+        await self.change_volume(i, -0.1)
+
+    @discord.ui.button(label='Lauter', emoji='🔊', custom_id='freaky:radio:up')
+    async def up(self, i, button):
+        await self.change_volume(i, 0.1)
+
+@bot.tree.command(name='radiopanel', description='Radio-Steuerung im Musikkanal veröffentlichen', guild=discord.Object(id=FREAKY_GUILD_ID))
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def radiopanel(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    channel = i.guild.get_channel(RADIO_CHANNEL_ID)
+    if not isinstance(channel, discord.VoiceChannel):
+        return await i.followup.send('Der konfigurierte Sprachkanal fehlt.', ephemeral=True)
+    embed = discord.Embed(title='🎧 Freakys Radio – Sunshine Live', description='📻 **Sunshine Live | 24/7**\n\nBetritt den Musikkanal und genieße das Radio.\nDie Steuerung ist ausschließlich für Administratoren verfügbar.', color=0x9b30ff)
+    embed.set_footer(text='Freakys Bot | Radio & Musik')
+    await channel.send(embed=embed, view=RadioControls())
+    await i.followup.send('Radio-Panel veröffentlicht.', ephemeral=True)
+
+@bot.listen('on_ready')
+async def start_freaky_radio():
+    global radio_view_registered
+    if not radio_view_registered:
+        bot.add_view(RadioControls())
+        radio_view_registered = True
+    if not radio_loop.is_running():
+        radio_loop.start()
+
 bot.run(os.environ['DISCORD_TOKEN'])

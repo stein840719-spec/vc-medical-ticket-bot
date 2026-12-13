@@ -1,3 +1,5 @@
-discord.py>=2.4,<3
+discord.py[voice]>=2.4,<3
 yt-dlp
 TikTokLive>=6,<7
+
+imageio-ffmpeg>=0.5,<1
