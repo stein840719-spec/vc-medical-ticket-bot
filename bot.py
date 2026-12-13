@@ -185,7 +185,7 @@ class AbsencePanel(discord.ui.View):
 
 class Bot(commands.Bot):
     async def setup_hook(self):
-        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD)
+        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD); await self.tree.sync(guild=discord.Object(id=FREAKY_GUILD_ID))
 
 bot=Bot(command_prefix='!',intents=intents)
 @bot.tree.command(name='ticketpanel',description='Ticket-Panel in diesem Kanal veröffentlichen',guild=GUILD)
@@ -528,5 +528,45 @@ async def before_freaky_stats():
 async def start_freaky_stats():
     if not freaky_stats_loop.is_running():
         freaky_stats_loop.start()
+
+# Administrator-Werkzeug für beide Server
+class WriteMessage(discord.ui.Modal, title='Bot-Nachricht verfassen'):
+    heading = discord.ui.TextInput(label='Überschrift (optional)', required=False, max_length=256)
+    body = discord.ui.TextInput(label='Nachricht', style=discord.TextStyle.paragraph, max_length=4000)
+
+    def __init__(self, channel, styled):
+        super().__init__()
+        self.target = channel
+        self.styled = styled
+
+    async def on_submit(self, i: discord.Interaction):
+        if not i.guild or i.guild.id != self.target.guild.id or not i.user.guild_permissions.administrator:
+            return await i.response.send_message('Keine Berechtigung.', ephemeral=True)
+        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            mentions = discord.AllowedMentions.none()
+            if self.styled:
+                color = 0x9b30ff if i.guild.id == FREAKY_GUILD_ID else 0xb91c1c
+                embed = discord.Embed(title=self.heading.value or None, description=self.body.value, color=color)
+                embed.set_footer(text=i.guild.name)
+                msg = await self.target.send(embed=embed, allowed_mentions=mentions)
+            else:
+                content = (f'**{self.heading.value}**\n\n' if self.heading.value else '') + self.body.value
+                if len(content) > 2000:
+                    return await i.followup.send('Normaler Text darf insgesamt höchstens 2000 Zeichen enthalten. Bitte nutze die Embed-Option.', ephemeral=True)
+                msg = await self.target.send(content, allowed_mentions=mentions)
+            await i.followup.send(f'Nachricht veröffentlicht: {msg.jump_url}', ephemeral=True)
+        except discord.HTTPException:
+            logging.exception('Bot-Nachricht fehlgeschlagen')
+            await i.followup.send('Nachricht konnte nicht gesendet werden. Bitte Kanalberechtigungen prüfen.', ephemeral=True)
+
+@bot.tree.command(name='schreiben', description='Eine Nachricht als Bot veröffentlichen', guilds=[GUILD, discord.Object(id=FREAKY_GUILD_ID)])
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(kanal='Zielkanal', embed='Schöne Infobox statt normalem Text (Standard: Ja)')
+async def schreiben(i: discord.Interaction, kanal: discord.TextChannel, embed: bool = True):
+    if not i.guild or kanal.guild.id != i.guild.id:
+        return await i.response.send_message('Ungültiger Zielkanal.', ephemeral=True)
+    await i.response.send_modal(WriteMessage(kanal, embed))
 
 bot.run(os.environ['DISCORD_TOKEN'])
