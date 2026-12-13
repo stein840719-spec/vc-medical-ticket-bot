@@ -569,4 +569,112 @@ async def schreiben(i: discord.Interaction, kanal: discord.TextChannel, embed: b
         return await i.response.send_message('Ungültiger Zielkanal.', ephemeral=True)
     await i.response.send_modal(WriteMessage(kanal, embed))
 
+# TikTok notifications – FreakyComedy only
+import sys
+import json
+import time
+from contextlib import closing
+
+TT_USER = 'freakycomedy'
+TT_VIDEO_CHANNEL = 1581806133989871627
+TT_LIVE_CHANNEL = 1581806140973514783
+TT_PROFILE = f'https://www.tiktok.com/@{TT_USER}'
+TT_DB = os.getenv('TIKTOK_DB_PATH', CLOCK_DB)
+
+def tt_db():
+    db = sqlite3.connect(TT_DB)
+    db.execute('CREATE TABLE IF NOT EXISTS tiktok_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    return db
+
+def tt_get(key):
+    with closing(tt_db()) as db:
+        row = db.execute('SELECT value FROM tiktok_state WHERE key=?', (key,)).fetchone()
+        return row[0] if row else None
+
+def tt_set(key, value):
+    with closing(tt_db()) as db, db:
+        db.execute('INSERT OR REPLACE INTO tiktok_state VALUES (?,?)', (key, str(value)))
+
+async def tt_send(channel_id, title, description, url, label, color, thumbnail=None):
+    guild = bot.get_guild(FREAKY_GUILD_ID)
+    if guild is None:
+        raise RuntimeError('FreakyComedy nicht verfügbar')
+    channel = guild.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        raise RuntimeError(f'TikTok-Kanal {channel_id} fehlt')
+    embed = discord.Embed(title=title, description=description, url=url, color=color, timestamp=datetime.now(timezone.utc))
+    embed.set_footer(text='Freakys Bot | TikTok')
+    if thumbnail and thumbnail.startswith('https://'):
+        embed.set_image(url=thumbnail)
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label=label, url=url))
+    await channel.send('@everyone', embed=embed, view=view, allowed_mentions=discord.AllowedMentions(everyone=True, users=False, roles=False))
+
+@tasks.loop(minutes=5)
+async def tt_video_loop():
+    if bot.get_guild(FREAKY_GUILD_ID) is None:
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec(sys.executable, '-m', 'yt_dlp', '--ignore-config', '--flat-playlist', '--playlist-end', '30', '--skip-download', '--dump-single-json', TT_PROFILE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=90)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise
+        if proc.returncode:
+            raise RuntimeError(err.decode(errors='replace')[-1000:])
+        entries = json.loads(out).get('entries') or []
+        videos = {str(e['id']): e for e in entries if isinstance(e, dict) and str(e.get('id','')).isdigit()}
+        if not videos:
+            raise RuntimeError('Keine Video-IDs abrufbar; Ausgangsstand bleibt unverändert')
+        baseline = tt_get('video_baseline')
+        if baseline is None:
+            for vid in videos:
+                tt_set('video:'+vid, 'seen')
+            tt_set('video_baseline', int(time.time()))
+            return
+        for vid, entry in sorted(videos.items(), key=lambda item: int(item[0])):
+            if tt_get('video:'+vid):
+                continue
+            # TikTok video IDs encode creation time in their upper 32 bits.
+            if (int(vid) >> 32) < int(baseline):
+                tt_set('video:'+vid, 'old')
+                continue
+            url = f'{TT_PROFILE}/video/{vid}'
+            await tt_send(TT_VIDEO_CHANNEL, '🎬 NEUES TIKTOK-VIDEO!', '🔥 **@freakycomedy** hat ein neues Video veröffentlicht!\n\nSchaut vorbei und habt Spaß!', url, '▶ Video anschauen', 0xfe2c55, entry.get('thumbnail'))
+            tt_set('video:'+vid, 'sent')
+    except Exception:
+        logging.exception('TikTok Video-Abfrage fehlgeschlagen')
+
+@tasks.loop(seconds=60)
+async def tt_live_loop():
+    if bot.get_guild(FREAKY_GUILD_ID) is None:
+        return
+    try:
+        from TikTokLive import TikTokLiveClient
+        client = TikTokLiveClient(unique_id='@'+TT_USER)
+        live = await asyncio.wait_for(client.is_live(), timeout=40)
+        if not isinstance(live, bool):
+            raise RuntimeError('Unbekannter Live-Status')
+        if live:
+            if tt_get('live_active') != '1':
+                await tt_send(TT_LIVE_CHANNEL, '🔴 FREAKY IST LIVE!', '🎉 **@freakycomedy** ist gerade auf TikTok live!\n\nKommt vorbei und seid dabei!', TT_PROFILE+'/live', '🔴 Jetzt live zuschauen', 0xfe2c55)
+                tt_set('live_active', '1')
+            tt_set('offline_checks', '0')
+        else:
+            checks = int(tt_get('offline_checks') or '0') + 1
+            tt_set('offline_checks', min(checks, 2))
+            if checks >= 2:
+                tt_set('live_active', '0')
+    except Exception:
+        logging.exception('TikTok Live-Abfrage fehlgeschlagen')
+
+@bot.listen('on_ready')
+async def start_tiktok_notifications():
+    if not tt_video_loop.is_running():
+        tt_video_loop.start()
+    if not tt_live_loop.is_running():
+        tt_live_loop.start()
+
 bot.run(os.environ['DISCORD_TOKEN'])
