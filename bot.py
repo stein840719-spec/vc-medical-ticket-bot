@@ -217,6 +217,10 @@ async def on_ready(): print(f'VC Ticket Bot online: {bot.user}',flush=True)
 # Automatische Begrüßung (unabhängig von Tickets und Abmeldungen)
 @bot.event
 async def on_member_join(member):
+    if member.guild.id == FREAKY_GUILD_ID:
+        if not member.bot:
+            await freaky_welcome(member)
+        return
     if member.guild.id != GUILD.id or member.bot:
         return
     # Automatische Bürgerrolle für neue Mitglieder
@@ -456,5 +460,73 @@ async def stempeluhrpanel(i:discord.Interaction):
         logging.exception('Stempeluhr Panel Fehler')
         return await i.followup.send('Einrichtung fehlgeschlagen oder nur teilweise abgeschlossen. Berechtigungen prüfen.',ephemeral=True)
     await i.followup.send('Stempeluhr-Panels erstellt. Bitte Rollenreihenfolge prüfen.',ephemeral=True)
+
+# FreakyComedy – separate Serverkonfiguration
+FREAKY_GUILD_ID = 1581804942694424587
+FREAKY_CHANNEL_ID = 1581806098510512311
+FREAKY_ROLE_ID = 1581806069171355659
+FREAKY_INVITE = 'discord.gg/HGzGEcC9cr'
+
+async def freaky_welcome(member):
+    role = member.guild.get_role(FREAKY_ROLE_ID)
+    if role is None:
+        logging.warning('FreakyComedy: automatische Rolle fehlt')
+    else:
+        try:
+            await member.add_roles(role, reason='FreakyComedy: automatische Rolle')
+        except discord.HTTPException:
+            logging.exception('FreakyComedy: Rollenvergabe fehlgeschlagen')
+    channel = member.guild.get_channel(FREAKY_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        logging.warning('FreakyComedy: Willkommenskanal fehlt')
+        return
+    embed = discord.Embed(title='🎉 Willkommen bei FreakyComedy!',
+        description=f'Hallo {member.mention}, willkommen bei **FreakyComedy**, fühl Dich wohl und vor allem hab Spaß !\n\nBei Fragen wende Dich gerne an **Freaky** oder an das **Team Freaky**',
+        color=0x9b30ff, timestamp=discord.utils.utcnow())
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text='FreakyComedy | Willkommen')
+    mentions = discord.AllowedMentions(users=[member], roles=False, everyone=False)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'freaky_willkommen.png')
+    try:
+        if os.path.isfile(path):
+            embed.set_image(url='attachment://freaky_willkommen.png')
+            await channel.send(content=member.mention, embed=embed, file=discord.File(path), allowed_mentions=mentions)
+        else:
+            logging.warning('FreakyComedy: Willkommensbild fehlt')
+            await channel.send(content=member.mention, embed=embed, allowed_mentions=mentions)
+    except discord.HTTPException:
+        logging.exception('FreakyComedy: Begrüßung fehlgeschlagen')
+
+@tasks.loop(minutes=10)
+async def freaky_stats_loop():
+    g = bot.get_guild(FREAKY_GUILD_ID)
+    if g is None or g.unavailable:
+        return
+    try:
+        if not g.chunked:
+            await g.chunk(cache=True)
+        count = sum(not m.bot for m in g.members)
+        ow = {g.default_role: discord.PermissionOverwrite(view_channel=True, connect=False),
+              g.me: discord.PermissionOverwrite(view_channel=True, manage_channels=True, connect=False)}
+        c = discord.utils.get(g.categories, name=STATS_CATEGORY)
+        if c is None:
+            c = await g.create_category(STATS_CATEGORY, overwrites=ow, position=0)
+        for prefix, name in [('👥 Mitglieder:', f'👥 Mitglieder: {count}'), ('🌐 ', f'🌐 {FREAKY_INVITE}')]:
+            ch = next((v for v in c.voice_channels if v.name.startswith(prefix)), None)
+            if ch is None:
+                await c.create_voice_channel(name, overwrites=ow)
+            elif ch.name != name:
+                await ch.edit(name=name, reason='FreakyComedy Serverstatistik')
+    except Exception:
+        logging.exception('FreakyComedy: Statistik fehlgeschlagen')
+
+@freaky_stats_loop.before_loop
+async def before_freaky_stats():
+    await bot.wait_until_ready()
+
+@bot.listen('on_ready')
+async def start_freaky_stats():
+    if not freaky_stats_loop.is_running():
+        freaky_stats_loop.start()
 
 bot.run(os.environ['DISCORD_TOKEN'])
