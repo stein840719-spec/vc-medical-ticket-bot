@@ -677,12 +677,12 @@ async def start_tiktok_notifications():
     if not tt_live_loop.is_running():
         tt_live_loop.start()
 
-# --- FreakyComedy: Sunshine Live radio (v10) ---
+# --- FreakyComedy: I Love Mashup radio (v10) ---
 import shutil
 import sys
 
 RADIO_CHANNEL_ID = 1581806160032301166
-RADIO_STREAM = 'https://stream.sunshine-live.de/live/mp3-128/stream.sunshine-live.de/'
+RADIO_STREAM = 'https://play.ilovemusic.de/ilm_ilovemashup/mp3-192/'
 radio_enabled = True
 radio_volume = 0.5
 radio_lock = asyncio.Lock()
@@ -731,7 +731,7 @@ async def radio_ensure():
             logging.warning('Radio: Bot ist serverseitig stummgeschaltet. Bitte in Discord aufheben.')
         if vc.is_playing() or vc.is_paused():
             return
-        print(f'Radio: Starte Sunshine Live; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
+        print(f'Radio: Starte I Love Mashup; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
         source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(
             RADIO_STREAM, executable=radio_ffmpeg(),
             before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
@@ -812,7 +812,7 @@ async def radiopanel(i: discord.Interaction):
     channel = i.guild.get_channel(RADIO_CHANNEL_ID)
     if not isinstance(channel, discord.VoiceChannel):
         return await i.followup.send('Der konfigurierte Sprachkanal fehlt.', ephemeral=True)
-    embed = discord.Embed(title='🎧 Freakys Radio – Sunshine Live', description='📻 **Sunshine Live | 24/7**\n\nBetritt den Musikkanal und genieße das Radio.\nDie Steuerung ist ausschließlich für Administratoren verfügbar.', color=0x9b30ff)
+    embed = discord.Embed(title='🎧 Freakys Radio – I Love Mashup', description='📻 **I Love Mashup | 24/7**\n\nBetritt den Musikkanal und genieße das Radio.\nDie Steuerung ist ausschließlich für Administratoren verfügbar.', color=0x9b30ff)
     embed.set_footer(text='Freakys Bot | Radio & Musik')
     await channel.send(embed=embed, view=RadioControls())
     await i.followup.send('Radio-Panel veröffentlicht.', ephemeral=True)
