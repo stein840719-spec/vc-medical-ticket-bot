@@ -679,6 +679,7 @@ async def start_tiktok_notifications():
 
 # --- FreakyComedy: Sunshine Live radio (v10) ---
 import shutil
+import sys
 
 RADIO_CHANNEL_ID = 1581806160032301166
 RADIO_STREAM = 'https://stream.sunshine-live.de/live/mp3-128/stream.sunshine-live.de/'
@@ -724,17 +725,17 @@ async def radio_ensure():
         elif vc.channel.id != channel.id:
             await vc.move_to(channel)
         state = me.voice
-        if state and (state.self_mute or state.self_deaf):
-            await guild.change_voice_state(channel=channel, self_mute=False, self_deaf=False)
+        if state and state.self_mute:
+            logging.warning("Radio: Bot meldet Selbst-Stummschaltung; kein erneuter Voice-State-Handshake.")
         if state and state.mute:
             logging.warning('Radio: Bot ist serverseitig stummgeschaltet. Bitte in Discord aufheben.')
         if vc.is_playing() or vc.is_paused():
             return
-        logging.info('Radio: Starte Sunshine Live; FFmpeg=%s, Lautstaerke=%s', radio_ffmpeg(), radio_volume)
+        print(f'Radio: Starte Sunshine Live; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
         source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(
             RADIO_STREAM, executable=radio_ffmpeg(),
-            before_options='-nostdin -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-            options='-vn'), volume=radio_volume)
+            before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+            options='-vn', stderr=sys.stderr), volume=radio_volume)
         def finished(error):
             if error:
                 logging.error('Radio-Wiedergabe beendet: %s', error)
@@ -742,7 +743,7 @@ async def radio_ensure():
                 logging.warning('Radio: Audio beendet; Neustart beim naechsten Check, sofern aktiviert.')
         try:
             vc.play(source, after=finished)
-            logging.info('Radio: Discord-Audioplayer gestartet.')
+            print('Radio: Discord-Audioplayer gestartet.', flush=True)
         except Exception:
             source.cleanup()
             raise
@@ -815,6 +816,12 @@ async def radiopanel(i: discord.Interaction):
     embed.set_footer(text='Freakys Bot | Radio & Musik')
     await channel.send(embed=embed, view=RadioControls())
     await i.followup.send('Radio-Panel veröffentlicht.', ephemeral=True)
+
+@bot.listen('on_voice_state_update')
+async def radio_voice_diagnostics(member, before, after):
+    if bot.user is None or member.id != bot.user.id or member.guild.id != FREAKY_GUILD_ID:
+        return
+    print(f'Radio Voice: Kanal {getattr(before.channel, "id", None)} -> {getattr(after.channel, "id", None)}; mute={after.mute}, self_mute={after.self_mute}, deaf={after.deaf}, self_deaf={after.self_deaf}', flush=True)
 
 @bot.listen('on_ready')
 async def start_freaky_radio():
