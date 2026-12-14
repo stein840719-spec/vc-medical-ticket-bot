@@ -752,6 +752,28 @@ class RadioTraceVoiceClient(discord.VoiceClient):
         print(f'Radio TRACE Status: DAVE={state.dave_protocol_version}, session={session is not None}, ready={getattr(session, "ready", None)}, can_encrypt={state.can_encrypt}, connected={self.is_connected()}, mute={getattr(voice, "mute", None)}, self_mute={getattr(voice, "self_mute", None)}, udp_port={state.voice_port}', flush=True)
 
 
+async def radio_wait_dave(vc, timeout=30):
+    """Wait for the negotiated DAVE session before creating an audio source."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    previous = None
+    while True:
+        state = vc._connection
+        session = state.dave_session
+        status = (vc.is_connected(), state.dave_protocol_version,
+                  session is not None, bool(getattr(session, 'ready', False)),
+                  bool(state.can_encrypt))
+        if status != previous:
+            print(f'Radio DAVE WAIT: connected={status[0]}, version={status[1]}, session={status[2]}, ready={status[3]}, can_encrypt={status[4]}', flush=True)
+            previous = status
+        if status[0] and status[1] > 0 and status[3] and status[4]:
+            print('Radio DAVE READY: Verschluesselung bereit.', flush=True)
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            logging.warning('Radio DAVE TIMEOUT: nach %s Sekunden nicht bereit.', timeout)
+            return False
+        await asyncio.sleep(0.5)
+
+
 async def radio_ensure():
     async with radio_lock:
         if not radio_enabled or not bot.is_ready():
@@ -798,6 +820,14 @@ async def radio_ensure():
             for key in vc.trace_counts:
                 vc.trace_counts[key] = 0
             vc.trace_status()
+        if not await radio_wait_dave(vc):
+            if isinstance(vc, RadioTraceVoiceClient):
+                vc.trace_status()
+            logging.warning('Radio DAVE RECONNECT: Sprachverbindung wird getrennt; neuer Versuch beim naechsten Radio-Check.')
+            await vc.disconnect(force=True)
+            return
+        if not radio_enabled:
+            return
         print(f'Radio: Starte I Love Mashup; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
         if RADIO_TEST_TONE:
             print('Radio Diagnose: 440 Hz Testton, 12 Sekunden, leise.', flush=True)
