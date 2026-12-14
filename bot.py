@@ -697,21 +697,19 @@ def radio_ffmpeg():
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
-class RadioDiagnosticSource(discord.PCMVolumeTransformer):
-    def __init__(self, original, volume):
-        super().__init__(original, volume=volume)
+class RadioDiagnosticSource(discord.FFmpegOpusAudio):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.frames = 0
 
     def read(self):
-        import struct
         data = super().read()
         if data:
             self.frames += 1
             if self.frames in (1, 50) or self.frames % 500 == 0:
-                peak = max(abs(v[0]) for v in struct.iter_unpack('<h', data))
-                print(f'Radio Diagnose: PCM frame={self.frames}, bytes={len(data)}, peak={peak}', flush=True)
+                print(f'Radio Diagnose: Opus frame={self.frames}, bytes={len(data)}', flush=True)
         else:
-            print(f'Radio Diagnose: PCM Ende, frames={self.frames}', flush=True)
+            print(f'Radio Diagnose: Opus Ende, frames={self.frames}', flush=True)
         return data
 
 async def radio_ensure():
@@ -753,14 +751,13 @@ async def radio_ensure():
         print(f'Radio: Starte I Love Mashup; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
         if RADIO_TEST_TONE:
             print('Radio Diagnose: 440 Hz Testton, 12 Sekunden, leise.', flush=True)
-            raw = discord.FFmpegPCMAudio('sine=frequency=440:sample_rate=48000:duration=12',
+            source = RadioDiagnosticSource('sine=frequency=440:sample_rate=48000:duration=12',
                 executable=radio_ffmpeg(), before_options='-nostdin -hide_banner -loglevel warning -f lavfi -re',
-                options='-vn', stderr=sys.stderr)
+                options=f'-vn -af volume={radio_volume} -frame_duration 20', bitrate=96, stderr=sys.stderr)
         else:
-            raw = discord.FFmpegPCMAudio(RADIO_STREAM, executable=radio_ffmpeg(),
+            source = RadioDiagnosticSource(RADIO_STREAM, executable=radio_ffmpeg(),
                 before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-                options='-vn', stderr=sys.stderr)
-        source = RadioDiagnosticSource(raw, volume=radio_volume)
+                options=f'-vn -af volume={radio_volume} -frame_duration 20', bitrate=96, stderr=sys.stderr)
         def finished(error):
             if error:
                 logging.error('Radio-Wiedergabe beendet: %s', error)
@@ -768,7 +765,7 @@ async def radio_ensure():
                 logging.warning('Radio: Audio beendet; Neustart beim naechsten Check, sofern aktiviert.')
         try:
             vc.play(source, after=finished)
-            print('Radio: Discord-Audioplayer gestartet.', flush=True)
+            print(f'Radio: Discord-Audioplayer gestartet; Opus={source.is_opus()}, mode={getattr(vc, "mode", None)}', flush=True)
         except Exception:
             source.cleanup()
             raise
@@ -814,12 +811,13 @@ class RadioControls(discord.ui.View):
 
     async def change_volume(self, i, delta):
         global radio_volume
+        await i.response.defer(ephemeral=True)
         async with radio_lock:
             radio_volume = round(max(0.0, min(1.0, radio_volume + delta)), 2)
             vc = i.guild.voice_client
-            if vc and isinstance(vc.source, discord.PCMVolumeTransformer):
-                vc.source.volume = radio_volume
-        await i.response.send_message(f'🔊 Lautstärke: {radio_volume:.0%}', ephemeral=True)
+            if vc and (vc.is_playing() or vc.is_paused()):
+                vc.stop()
+        await i.followup.send(f'🔊 Lautstärke: {radio_volume:.0%}. Gilt ab dem nächsten Audiostart.', ephemeral=True)
 
     @discord.ui.button(label='Leiser', emoji='🔉', custom_id='freaky:radio:down')
     async def down(self, i, button):
