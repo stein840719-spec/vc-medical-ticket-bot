@@ -712,6 +712,46 @@ class RadioDiagnosticSource(discord.FFmpegOpusAudio):
             print(f'Radio Diagnose: Opus Ende, frames={self.frames}', flush=True)
         return data
 
+class RadioTraceVoiceClient(discord.VoiceClient):
+    """Diagnostics for this radio connection only; never logs keys or payloads."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.trace_counts = dict(packets=0, udp_ok=0, udp_error=0, dave_ready=0, dave_not_ready=0)
+        original_send = self._connection.send_packet
+
+        def traced_send(packet):
+            try:
+                original_send(packet)
+            except OSError as exc:
+                self.trace_counts['udp_error'] += 1
+                if self.trace_counts['udp_error'] in (1, 50, 500):
+                    logging.warning('Radio TRACE UDP Fehler: %s errno=%s', type(exc).__name__, exc.errno)
+                raise
+            else:
+                self.trace_counts['udp_ok'] += 1
+        self._connection.send_packet = traced_send
+
+    def _get_voice_packet(self, data):
+        state = self._connection
+        ready = bool(state.can_encrypt)
+        self.trace_counts['packets'] += 1
+        self.trace_counts['dave_ready' if ready else 'dave_not_ready'] += 1
+        try:
+            packet = super()._get_voice_packet(data)
+        except Exception as exc:
+            logging.error('Radio TRACE Verschluesselung Fehler: %s', type(exc).__name__)
+            raise
+        if self.trace_counts['packets'] in (1, 50, 500):
+            print(f'Radio TRACE Paket: DAVE={state.dave_protocol_version}, bereit={ready}, opus_bytes={len(data)}, rtp_bytes={len(packet)}', flush=True)
+        return packet
+
+    def trace_status(self):
+        state = self._connection
+        session = state.dave_session
+        voice = self.guild.me.voice
+        print(f'Radio TRACE Status: DAVE={state.dave_protocol_version}, session={session is not None}, ready={getattr(session, "ready", None)}, can_encrypt={state.can_encrypt}, connected={self.is_connected()}, mute={getattr(voice, "mute", None)}, self_mute={getattr(voice, "self_mute", None)}, udp_port={state.voice_port}', flush=True)
+
+
 async def radio_ensure():
     async with radio_lock:
         if not radio_enabled or not bot.is_ready():
@@ -738,7 +778,7 @@ async def radio_ensure():
                 await vc.disconnect(force=True)
                 vc = None
         if vc is None:
-            vc = await channel.connect(timeout=30, reconnect=True, self_deaf=False, self_mute=False)
+            vc = await channel.connect(timeout=30, reconnect=True, self_deaf=False, self_mute=False, cls=RadioTraceVoiceClient)
         elif vc.channel.id != channel.id:
             await vc.move_to(channel)
         state = me.voice
@@ -748,6 +788,16 @@ async def radio_ensure():
             logging.warning('Radio: Bot ist serverseitig stummgeschaltet. Bitte in Discord aufheben.')
         if vc.is_playing() or vc.is_paused():
             return
+        from importlib.metadata import version, PackageNotFoundError
+        for package in ('discord.py', 'davey', 'PyNaCl'):
+            try:
+                print(f'Radio TRACE Paketversion: {package}={version(package)}', flush=True)
+            except PackageNotFoundError:
+                print(f'Radio TRACE Paketversion: {package}=unbekannt', flush=True)
+        if isinstance(vc, RadioTraceVoiceClient):
+            for key in vc.trace_counts:
+                vc.trace_counts[key] = 0
+            vc.trace_status()
         print(f'Radio: Starte I Love Mashup; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
         if RADIO_TEST_TONE:
             print('Radio Diagnose: 440 Hz Testton, 12 Sekunden, leise.', flush=True)
@@ -759,6 +809,9 @@ async def radio_ensure():
                 before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
                 options=f'-vn -af volume={radio_volume} -frame_duration 20', bitrate=96, stderr=sys.stderr)
         def finished(error):
+            if isinstance(vc, RadioTraceVoiceClient):
+                print(f'Radio TRACE Ergebnis: {vc.trace_counts}', flush=True)
+                vc.trace_status()
             if error:
                 logging.error('Radio-Wiedergabe beendet: %s', error)
             else:
