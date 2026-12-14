@@ -685,6 +685,8 @@ RADIO_CHANNEL_ID = 1581806160032301166
 RADIO_STREAM = 'https://play.ilovemusic.de/ilm_ilovemashup/mp3-192/'
 radio_enabled = True
 radio_volume = 0.5
+# Diagnose: 1 = Testton, 0 = normaler Radiosender.
+RADIO_TEST_TONE = os.getenv("RADIO_TEST_TONE", "1") == "1"
 radio_lock = asyncio.Lock()
 radio_view_registered = False
 
@@ -694,6 +696,23 @@ def radio_ffmpeg():
         return path
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
+
+class RadioDiagnosticSource(discord.PCMVolumeTransformer):
+    def __init__(self, original, volume):
+        super().__init__(original, volume=volume)
+        self.frames = 0
+
+    def read(self):
+        import struct
+        data = super().read()
+        if data:
+            self.frames += 1
+            if self.frames in (1, 50) or self.frames % 500 == 0:
+                peak = max(abs(v[0]) for v in struct.iter_unpack('<h', data))
+                print(f'Radio Diagnose: PCM frame={self.frames}, bytes={len(data)}, peak={peak}', flush=True)
+        else:
+            print(f'Radio Diagnose: PCM Ende, frames={self.frames}', flush=True)
+        return data
 
 async def radio_ensure():
     async with radio_lock:
@@ -732,10 +751,16 @@ async def radio_ensure():
         if vc.is_playing() or vc.is_paused():
             return
         print(f'Radio: Starte I Love Mashup; FFmpeg={radio_ffmpeg()}, Lautstaerke={radio_volume}', flush=True)
-        source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(
-            RADIO_STREAM, executable=radio_ffmpeg(),
-            before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-            options='-vn', stderr=sys.stderr), volume=radio_volume)
+        if RADIO_TEST_TONE:
+            print('Radio Diagnose: 440 Hz Testton, 12 Sekunden, leise.', flush=True)
+            raw = discord.FFmpegPCMAudio('sine=frequency=440:sample_rate=48000:duration=12',
+                executable=radio_ffmpeg(), before_options='-nostdin -hide_banner -loglevel warning -f lavfi -re',
+                options='-vn', stderr=sys.stderr)
+        else:
+            raw = discord.FFmpegPCMAudio(RADIO_STREAM, executable=radio_ffmpeg(),
+                before_options='-nostdin -hide_banner -loglevel info -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+                options='-vn', stderr=sys.stderr)
+        source = RadioDiagnosticSource(raw, volume=radio_volume)
         def finished(error):
             if error:
                 logging.error('Radio-Wiedergabe beendet: %s', error)
