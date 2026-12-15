@@ -185,7 +185,7 @@ class AbsencePanel(discord.ui.View):
 
 class Bot(commands.Bot):
     async def setup_hook(self):
-        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); await self.tree.sync(guild=GUILD); await self.tree.sync(guild=discord.Object(id=FREAKY_GUILD_ID))
+        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); self.add_view(FreakyVerification()); await self.tree.sync(guild=GUILD); await self.tree.sync(guild=discord.Object(id=FREAKY_GUILD_ID))
 
 bot=Bot(command_prefix='!',intents=intents)
 @bot.tree.command(name='ticketpanel',description='Ticket-Panel in diesem Kanal veröffentlichen',guild=GUILD)
@@ -467,15 +467,47 @@ FREAKY_CHANNEL_ID = 1581806098510512311
 FREAKY_ROLE_ID = 1581806069171355659
 FREAKY_INVITE = 'discord.gg/HGzGEcC9cr'
 
-async def freaky_welcome(member):
-    role = member.guild.get_role(FREAKY_ROLE_ID)
-    if role is None:
-        logging.warning('FreakyComedy: automatische Rolle fehlt')
-    else:
+FREAKY_VERIFY_CHANNEL_ID = 1582280055969677372
+
+class FreakyVerification(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label='Jetzt verifizieren', emoji='✅', style=discord.ButtonStyle.success, custom_id='freaky:verify:v1')
+    async def verify(self, i: discord.Interaction, button: discord.ui.Button):
+        if i.guild_id != FREAKY_GUILD_ID or i.channel_id != FREAKY_VERIFY_CHANNEL_ID or not isinstance(i.user, discord.Member) or i.user.bot:
+            return await i.response.send_message('Diese Verifizierung ist hier nicht verfügbar.', ephemeral=True)
+        await i.response.defer(ephemeral=True, thinking=True)
+        role = i.guild.get_role(FREAKY_ROLE_ID)
+        if role is None:
+            return await i.followup.send('Die Rolle Freaky Fan fehlt. Bitte wende dich an Team Freaky.', ephemeral=True)
+        if role in i.user.roles:
+            return await i.followup.send('Du bist bereits verifiziert! 🎉', ephemeral=True)
         try:
-            await member.add_roles(role, reason='FreakyComedy: automatische Rolle')
+            await i.user.add_roles(role, reason='FreakyComedy: Verifizierung per Button')
         except discord.HTTPException:
-            logging.exception('FreakyComedy: Rollenvergabe fehlgeschlagen')
+            logging.exception('FreakyComedy: Verifizierung fehlgeschlagen')
+            return await i.followup.send('Die Verifizierung ist fehlgeschlagen. Bitte wende dich an Team Freaky.', ephemeral=True)
+        await i.followup.send('🎉 Du bist jetzt verifiziert und hast die Rolle Freaky Fan erhalten. Viel Spaß!', ephemeral=True)
+
+@bot.tree.command(name='verifizierungpanel', description='Verifizierungspanel für FreakyComedy veröffentlichen', guild=discord.Object(id=FREAKY_GUILD_ID))
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def verifizierungpanel(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    channel = i.guild.get_channel(FREAKY_VERIFY_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        return await i.followup.send('Verifizierungskanal nicht gefunden.', ephemeral=True)
+    embed = discord.Embed(title='🔐 FreakyComedy | Verifizierung', description='Herzlich willkommen bei **FreakyComedy!** 🤪\n\nUm Teil unserer Community zu werden, verifiziere dich bitte über den untenstehenden Button.\n\nAnschließend erhältst du die Rolle **Freaky Fan**.\n\nViel Spaß in unserer Community!', color=0x9b30ff)
+    embed.set_footer(text='FreakyComedy | Verifizierungssystem')
+    try:
+        await channel.send(embed=embed, view=FreakyVerification())
+    except discord.HTTPException:
+        logging.exception('FreakyComedy: Verifizierungspanel fehlgeschlagen')
+        return await i.followup.send('Panel konnte nicht veröffentlicht werden. Bitte Kanalberechtigungen prüfen.', ephemeral=True)
+    await i.followup.send(f'Verifizierungspanel in {channel.mention} veröffentlicht.', ephemeral=True)
+
+async def freaky_welcome(member):
     channel = member.guild.get_channel(FREAKY_CHANNEL_ID)
     if not isinstance(channel, discord.TextChannel):
         logging.warning('FreakyComedy: Willkommenskanal fehlt')
