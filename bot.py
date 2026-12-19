@@ -10,6 +10,7 @@ lock = asyncio.Lock()
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
+intents.voice_states = True
 
 def staff(guild, kind):
     return [r for r in guild.roles if r.name in ROLES[:KINDS[kind][1]]]
@@ -185,7 +186,7 @@ class AbsencePanel(discord.ui.View):
 
 class Bot(commands.Bot):
     async def setup_hook(self):
-        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); self.add_view(FreakyVerification()); await self.tree.sync(guild=GUILD); await self.tree.sync(guild=discord.Object(id=FREAKY_GUILD_ID))
+        self.add_view(ClockIn()); self.add_view(ClockOut()); self.add_view(ClockTimes()); self.add_view(Panel()); self.add_view(Controls()); self.add_view(AbsencePanel()); self.add_view(FreakyVerification()); self.add_view(MusicPanel()); await self.tree.sync(guild=GUILD); await self.tree.sync(guild=discord.Object(id=FREAKY_GUILD_ID))
 
 bot=Bot(command_prefix='!',intents=intents)
 @bot.tree.command(name='ticketpanel',description='Ticket-Panel in diesem Kanal veröffentlichen',guild=GUILD)
@@ -734,5 +735,125 @@ async def start_tiktok_notifications():
         tt_video_loop.start()
     if not tt_live_loop.is_running():
         tt_live_loop.start()
+
+# --- FreakyComedy: Sunshine Live, nur bei Zuhörern ---
+MUSIC_CHANNEL_ID = 1581806160032301166
+MUSIC_URL = 'https://stream.sunshine-live.de/live/mp3-128/stream.sunshine-live.de/'
+music_enabled = True
+music_volume = 0.5
+music_lock = asyncio.Lock()
+
+async def music_disconnect(guild):
+    vc = guild.voice_client
+    if vc:
+        vc.stop()
+        await vc.disconnect(force=True)
+
+async def music_reconcile():
+    async with music_lock:
+        guild = bot.get_guild(FREAKY_GUILD_ID)
+        if guild is None:
+            return
+        channel = guild.get_channel(MUSIC_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            return
+        def wanted():
+            return music_enabled and any(not m.bot for m in channel.members)
+        if not wanted():
+            await music_disconnect(guild)
+            return
+        vc = guild.voice_client
+        if vc and (not vc.is_connected() or vc.channel != channel):
+            await music_disconnect(guild)
+            vc = None
+        if vc is None:
+            vc = await channel.connect(timeout=20, reconnect=False, self_deaf=True)
+        if vc.is_playing():
+            return
+        # Never send unencrypted audio while DAVE is negotiated but not ready.
+        for _ in range(60):
+            if not wanted() or not vc.is_connected():
+                await music_disconnect(guild)
+                return
+            state = vc._connection
+            session = getattr(state, 'dave_session', None)
+            if getattr(state, 'dave_protocol_version', 0) > 0 and getattr(session, 'ready', False) and getattr(state, 'can_encrypt', False):
+                break
+            await asyncio.sleep(0.5)
+        else:
+            logging.warning('Music DAVE TIMEOUT: version=%s ready=%s can_encrypt=%s', getattr(state, 'dave_protocol_version', None), getattr(session, 'ready', None), getattr(state, 'can_encrypt', None))
+            await music_disconnect(guild)
+            return
+        import shutil
+        executable = shutil.which('ffmpeg')
+        if not executable:
+            import imageio_ffmpeg
+            executable = imageio_ffmpeg.get_ffmpeg_exe()
+        source = discord.FFmpegOpusAudio(MUSIC_URL, executable=executable,
+            before_options='-nostdin -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+            options=f'-af volume={music_volume}', codec='libopus', bitrate=96)
+        try:
+            vc.play(source, after=lambda error: logging.error('Music player: %s', error) if error else logging.info('Music player beendet'))
+        except Exception:
+            source.cleanup()
+            raise
+        logging.info('Music: SUNSHINE LIVE gestartet; DAVE bereit; volume=%s', music_volume)
+
+@tasks.loop(seconds=5)
+async def music_loop():
+    try:
+        await music_reconcile()
+    except Exception:
+        logging.exception('Music: Fehler beim Verbindungsaufbau oder Abspielen')
+
+@music_loop.before_loop
+async def music_before():
+    await bot.wait_until_ready()
+
+@bot.listen('on_ready')
+async def music_ready():
+    if not music_loop.is_running():
+        music_loop.start()
+
+class MusicPanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+    async def interaction_check(self, i):
+        if i.guild_id == FREAKY_GUILD_ID and i.user.guild_permissions.administrator:
+            return True
+        await i.response.send_message('Nur Administratoren.', ephemeral=True)
+        return False
+    async def change(self, i, action):
+        global music_enabled, music_volume
+        await i.response.defer(ephemeral=True)
+        if action == 'stop':
+            music_enabled = False
+        elif action == 'start':
+            music_enabled = True
+        async with music_lock:
+            if action == 'down':
+                music_volume = max(0.1, round(music_volume - 0.1, 1))
+            elif action == 'up':
+                music_volume = min(1.0, round(music_volume + 0.1, 1))
+            if action != 'start':
+                await music_disconnect(i.guild)
+        await i.followup.send(f'Automatik: {"An" if music_enabled else "Aus"} | Lautstärke: {music_volume:.0%}. Musik startet nur mit Zuhörern.', ephemeral=True)
+    @discord.ui.button(label='Start', style=discord.ButtonStyle.success, custom_id='freaky_music_start')
+    async def start(self, i, b): await self.change(i, 'start')
+    @discord.ui.button(label='Stopp', style=discord.ButtonStyle.danger, custom_id='freaky_music_stop')
+    async def stop(self, i, b): await self.change(i, 'stop')
+    @discord.ui.button(label='Neustart', custom_id='freaky_music_restart')
+    async def restart(self, i, b): await self.change(i, 'restart')
+    @discord.ui.button(label='Leiser', custom_id='freaky_music_down')
+    async def down(self, i, b): await self.change(i, 'down')
+    @discord.ui.button(label='Lauter', custom_id='freaky_music_up')
+    async def up(self, i, b): await self.change(i, 'up')
+
+@bot.tree.command(name='radiopanel', description='Musiksteuerung veröffentlichen', guild=discord.Object(id=FREAKY_GUILD_ID))
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def radiopanel(i: discord.Interaction):
+    embed = discord.Embed(title='🎧 FreakyComedy Music Lounge', description=f'☀️ **SUNSHINE LIVE**\nMusik startet automatisch in <#{MUSIC_CHANNEL_ID}>, sobald jemand beitritt.\nSteuerung nur für Administratoren.', color=0x9b30ff)
+    await i.response.send_message(embed=embed, view=MusicPanel())
 
 bot.run(os.environ['DISCORD_TOKEN'])
