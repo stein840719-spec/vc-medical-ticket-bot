@@ -220,6 +220,7 @@ async def on_member_join(member):
     if member.guild.id == FREAKY_GUILD_ID:
         if not member.bot:
             await freaky_welcome(member)
+            await freaky_welcome_dm(member)
         return
     if member.guild.id != GUILD.id or member.bot:
         return
@@ -463,7 +464,7 @@ async def stempeluhrpanel(i:discord.Interaction):
 
 # FreakyComedy – separate Serverkonfiguration
 FREAKY_GUILD_ID = 1581804942694424587
-FREAKY_CHANNEL_ID = 1581806098510512311
+FREAKY_CHANNEL_ID = 1583775951035310132
 FREAKY_ROLE_ID = 1581806069171355659
 FREAKY_INVITE = 'discord.gg/HGzGEcC9cr'
 
@@ -507,13 +508,38 @@ async def verifizierungpanel(i: discord.Interaction):
         return await i.followup.send('Panel konnte nicht veröffentlicht werden. Bitte Kanalberechtigungen prüfen.', ephemeral=True)
     await i.followup.send(f'Verifizierungspanel in {channel.mention} veröffentlicht.', ephemeral=True)
 
+async def freaky_welcome_dm(member):
+    embed = discord.Embed(
+        title='💜 Herzlich willkommen bei FreakyComedy!',
+        description=(
+            'Hey, schön, dass Du bei mir auf dem Server gelandet bist! 🥳\n\n'
+            'Damit Du Zugriff auf alle für Dich vorgesehenen Community-Channel bekommst, musst Du Dich nur kurz verifizieren.\n\n'
+            '**🔐 So einfach geht’s:**\n\n'
+            f'1. Gehe in den Channel <#{FREAKY_VERIFY_CHANNEL_ID}>.\n'
+            '2. Drücke auf den grünen Button **„JETZT VERIFIZIEREN“**.\n'
+            '3. Fertig! Du erhältst automatisch Deine Rolle **Freaky Fan**. 🎉\n\n'
+            'Jetzt steht Deinem Spaß in unserer Community nichts mehr im Wege!\n\n'
+            'Ich wünsche Dir ganz viel Spaß, jede Menge Lacher und eine tolle Zeit bei uns! 😂\n\n'
+            'Bis bald! 👋\n\n**Dein Freaky (Chris)** 💜'
+        ), color=0x9b30ff)
+    embed.set_footer(text='🤪 FreakyComedy • Gemeinsam lachen verbindet!')
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label='Zum Verifizierungskanal', emoji='🔐',
+        url=f'https://discord.com/channels/{FREAKY_GUILD_ID}/{FREAKY_VERIFY_CHANNEL_ID}'))
+    try:
+        await member.send(embed=embed, view=view)
+    except discord.Forbidden:
+        logging.info('FreakyComedy: Privatnachricht nicht möglich für Mitglied %s', member.id)
+    except discord.HTTPException:
+        logging.exception('FreakyComedy: Private Begrüßung fehlgeschlagen')
+
 async def freaky_welcome(member):
     channel = member.guild.get_channel(FREAKY_CHANNEL_ID)
     if not isinstance(channel, discord.TextChannel):
         logging.warning('FreakyComedy: Willkommenskanal fehlt')
         return
     embed = discord.Embed(title='🎉 Willkommen bei FreakyComedy!',
-        description=f'Hallo {member.mention}, willkommen bei **FreakyComedy**, fühl Dich wohl und vor allem hab Spaß !\n\nBei Fragen wende Dich gerne an **Freaky** oder an das **Team Freaky**',
+        description=f'Hallo {member.mention}! 👋\n\nWillkommen bei **FreakyComedy**! 💜 Schön, dass Du da bist.\n\n🔐 Hol Dir Deine Rolle **Freaky Fan** in <#{FREAKY_VERIFY_CHANNEL_ID}> über den grünen Verifizierungsbutton.\n\n😂 Fühl Dich wohl und hab ganz viel Spaß! Bei Fragen wende Dich gerne an **Freaky** oder das **Team Freaky**.',
         color=0x9b30ff, timestamp=discord.utils.utcnow())
     embed.set_thumbnail(url=member.display_avatar.url)
     embed.set_footer(text='FreakyComedy | Willkommen')
