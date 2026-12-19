@@ -789,9 +789,11 @@ async def music_reconcile():
         if not executable:
             import imageio_ffmpeg
             executable = imageio_ffmpeg.get_ffmpeg_exe()
-        source = discord.FFmpegOpusAudio(MUSIC_URL, executable=executable,
+        # Decode to PCM; discord.py handles Opus encoding itself.
+        logging.info('Music: FFmpeg PCM; executable=%s; DAVE bereit', executable)
+        source = discord.FFmpegPCMAudio(MUSIC_URL, executable=executable,
             before_options='-nostdin -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-            options=f'-af volume={music_volume}', codec='libopus', bitrate=96)
+            options=f'-vn -af volume={music_volume}')
         try:
             vc.play(source, after=lambda error: logging.error('Music player: %s', error) if error else logging.info('Music player beendet'))
         except Exception:
