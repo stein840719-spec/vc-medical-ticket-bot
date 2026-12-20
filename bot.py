@@ -858,4 +858,45 @@ async def radiopanel(i: discord.Interaction):
     embed = discord.Embed(title='🎧 FreakyComedy Music Lounge', description=f'☀️ **SUNSHINE LIVE**\nMusik startet automatisch in <#{MUSIC_CHANNEL_ID}>, sobald jemand beitritt.\nSteuerung nur für Administratoren.', color=0x9b30ff)
     await i.response.send_message(embed=embed, view=MusicPanel())
 
+# FreakyComedy – automatische Server-Boost-Danksagung
+FREAKY_BOOST_CHANNEL_ID = 1584115677302624349
+
+@bot.listen('on_message')
+async def freaky_boost_message(message):
+    if message.guild is None or message.guild.id != FREAKY_GUILD_ID:
+        return
+    if message.type not in (
+        discord.MessageType.premium_guild_subscription,
+        discord.MessageType.premium_guild_tier_1,
+        discord.MessageType.premium_guild_tier_2,
+        discord.MessageType.premium_guild_tier_3,
+    ):
+        return
+    channel = message.guild.get_channel(FREAKY_BOOST_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        logging.warning('FreakyComedy: Boost-Kanal fehlt')
+        return
+    member = message.author
+    embed = discord.Embed(
+        title='💎 WOW! EIN NEUER SERVER-BOOST!',
+        description=(f'Vielen lieben Dank, {member.mention}, für Deinen Server-Boost! 💜\n\n'
+                     'Mit Deiner Unterstützung hilfst Du uns, FreakyComedy noch besser zu machen!\n\n'
+                     'Schön, dass Du ein Teil unserer verrückten Community bist! 🥳'),
+        color=0x9b30ff, timestamp=discord.utils.utcnow())
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name='🚀 Aktuelle Server-Boosts', value=str(message.guild.premium_subscription_count if message.guild.premium_subscription_count is not None else 'Unbekannt'))
+    embed.add_field(name='🏆 Aktuelles Boost-Level', value=str(message.guild.premium_tier))
+    embed.set_footer(text='💜 Dein Freaky (Chris) & Team Freaky')
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'freaky_boost.png')
+    mentions = discord.AllowedMentions(users=[member], roles=False, everyone=False)
+    try:
+        if os.path.isfile(path):
+            embed.set_image(url='attachment://freaky_boost.png')
+            await channel.send(content=member.mention, embed=embed, file=discord.File(path, filename='freaky_boost.png'), allowed_mentions=mentions)
+        else:
+            logging.warning('FreakyComedy: Boost-Bild fehlt')
+            await channel.send(content=member.mention, embed=embed, allowed_mentions=mentions)
+    except discord.HTTPException:
+        logging.exception('FreakyComedy: Boost-Nachricht fehlgeschlagen')
+
 bot.run(os.environ['DISCORD_TOKEN'])
