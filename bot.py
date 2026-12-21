@@ -706,16 +706,59 @@ async def tt_video_loop():
     except Exception:
         logging.exception('TikTok Video-Abfrage fehlgeschlagen')
 
+# LIVE-Abfrage: unbekannt ist nicht offline; bei Fehlern langsam erneut prüfen.
+_tt_live_failures = 0
+_tt_live_next = 0.0
+
+async def tt_live_fallback():
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, '-m', 'yt_dlp', '--ignore-config', '--skip-download',
+        '--no-playlist', '--socket-timeout', '12', '--retries', '0',
+        '--extractor-retries', '0', '--dump-single-json', TT_PROFILE+'/live',
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=35)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+    if proc.returncode == 0:
+        data = json.loads(out)
+        if data.get('is_live') is True or data.get('live_status') == 'is_live':
+            return True
+    # yt-dlp kann bei TikTok-Fehlern fälschlich offline melden.
+    return None
+
 @tasks.loop(seconds=60)
 async def tt_live_loop():
-    if bot.get_guild(FREAKY_GUILD_ID) is None:
+    global _tt_live_failures, _tt_live_next
+    if bot.get_guild(FREAKY_GUILD_ID) is None or time.monotonic() < _tt_live_next:
         return
     try:
-        from TikTokLive import TikTokLiveClient
-        client = TikTokLiveClient(unique_id='@'+TT_USER)
-        live = await asyncio.wait_for(client.is_live(), timeout=40)
-        if not isinstance(live, bool):
-            raise RuntimeError('Unbekannter Live-Status')
+        live = None
+        try:
+            from TikTokLive import TikTokLiveClient
+            client = TikTokLiveClient(unique_id='@'+TT_USER)
+            result = await asyncio.wait_for(client.is_live(), timeout=40)
+            if isinstance(result, bool):
+                live = result
+        except Exception as exc:
+            logging.warning('TikTok LIVE: Hauptabfrage fehlgeschlagen (%s); pruefe Alternative', type(exc).__name__)
+        if live is None:
+            try:
+                live = await tt_live_fallback()
+            except Exception as exc:
+                logging.warning('TikTok LIVE: Alternative fehlgeschlagen (%s)', type(exc).__name__)
+        if live is None:
+            _tt_live_failures += 1
+            delay = min(900, 60 * 2 ** min(_tt_live_failures, 4))
+            _tt_live_next = time.monotonic() + delay
+            logging.warning('TikTok LIVE: Status unbekannt; erneute Abfrage in %s Sekunden. Gespeicherter Status bleibt erhalten.', delay)
+            return
+        if _tt_live_failures:
+            logging.info('TikTok LIVE: Abfrage wieder erfolgreich')
+        _tt_live_failures = 0
+        _tt_live_next = 0.0
         if live:
             if tt_get('live_active') != '1':
                 await tt_send(TT_LIVE_CHANNEL, '🔴 FREAKY IST LIVE!', '🎉 **@freakycomedy** ist gerade auf TikTok live!\n\nKommt vorbei und seid dabei!', TT_PROFILE+'/live', '🔴 Jetzt live zuschauen', 0xfe2c55)
@@ -727,7 +770,7 @@ async def tt_live_loop():
             if checks >= 2:
                 tt_set('live_active', '0')
     except Exception:
-        logging.exception('TikTok Live-Abfrage fehlgeschlagen')
+        logging.exception('TikTok LIVE: Verarbeitung fehlgeschlagen')
 
 @bot.listen('on_ready')
 async def start_tiktok_notifications():
