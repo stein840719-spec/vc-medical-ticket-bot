@@ -4,7 +4,7 @@ from discord.ext import commands
 from discord import app_commands
 
 GUILD = discord.Object(id=int(os.getenv('GUILD_ID','1579474334920216576')))
-KINDS = {'bewerbung': ('📋 Bewerbung',4), 'fragen': ('❓ Fragen',5), 'beschwerde': ('⚠️ Beschwerde',3)}
+KINDS = {'bewerbung': ('📋 Bewerbung',8), 'fragen': ('❓ Fragen',8), 'beschwerde': ('⚠️ Beschwerde',3)}
 ROLES = ['01 - Chief of Medic','02 - Deputy Chief of Medic','03 - Medical Director','04 - Personalleitung','05 - Ausbilder']
 lock = asyncio.Lock()
 intents = discord.Intents.default()
@@ -12,8 +12,16 @@ intents.message_content = True
 intents.members = True
 intents.voice_states = True
 
+# Ticket permissions use stable Discord role IDs; other systems are unchanged.
+TICKET_ROLE_IDS = (
+    1579475523988357150, 1579475525104312370, 1579475526857261177,
+    1584864930253901964, 1584865248983388223, 1584872017033699410,
+    1584873217380720783, 1584871265330536498,
+)
+
 def staff(guild, kind):
-    return [r for r in guild.roles if r.name in ROLES[:KINDS[kind][1]]]
+    ids = TICKET_ROLE_IDS[:KINDS[kind][1]]
+    return [r for r in guild.roles if r.id in ids]
 
 def info(channel):
     m = re.fullmatch(r'VC:(\d+):(bewerbung|fragen|beschwerde)(?::(\d+))?', channel.topic or '')
