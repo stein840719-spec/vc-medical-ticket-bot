@@ -290,7 +290,7 @@ async def update_stats(g, invite=None):
             await g.chunk(cache=True)
         humans = [m for m in g.members if not m.bot]
         counts = [
-            ('🚑 Mitarbeiter:', sum(any(r.name in ABSENCE_ROLES for r in m.roles) for m in humans)),
+            ('🚑 Mitarbeiter:', sum(any(r.id == 1579656051240865883 for r in m.roles) for m in humans)),
             ('🤖 Bots:', sum(m.bot for m in g.members)),
             ('👥 Einwohner:', sum(any(r.name == 'VC Bürger' for r in m.roles) for m in humans)),
             ('🎫 Offene Tickets:', sum(info(ch) is not None for ch in g.text_channels)),
