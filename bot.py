@@ -56,14 +56,16 @@ async def create(i,kind,details,applicant_name=None):
         ow.update({r:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True) for r in staff(g,kind)})
         ch=await c.create_text_channel(f'{kind}-{i.id}',topic=f'VC:{i.user.id}:{kind}',overwrites=ow)
         await ch.send(' '.join(r.mention for r in staff(g,kind))+' '+i.user.mention,allowed_mentions=discord.AllowedMentions(roles=True,users=True))
-        await ch.send(embed=discord.Embed(title=KINDS[kind][0],description=details,color=0xb91c1c),view=Controls())
+        if kind != 'bewerbung':
+            await ch.send(embed=discord.Embed(title=KINDS[kind][0],description=details,color=0xb91c1c),view=Controls())
         if kind == 'bewerbung':
-            personnel = g.get_role(TICKET_ROLE_IDS[3])
-            signature = f'Personalabteilung {personnel.mention}' if personnel else 'Personalabteilung'
-            name = discord.utils.escape_markdown(discord.utils.escape_mentions(applicant_name or i.user.display_name))
-            await ch.send(f'Guten Tag {name} ({i.user.mention}),\n\n' + 'vielen Dank für Ihre Bewerbung und Ihr Interesse am Medical Department.\n\nFür die weitere Bearbeitung Ihrer Bewerbung benötigen wir folgende Unterlagen:\n\n• Foto Ihres Personalausweises\n• Foto Ihres Führerscheins\n• Führungszeugnis vom DOJ – PLZ 7248\n(Nicht älter als 48 Stunden)\n\nBitte reichen Sie die vollständigen Unterlagen innerhalb der nächsten 24 Stunden in diesem Ticket ein.\n\nBei Fragen stehen wir jederzeit zur Verfügung.\n\nMit freundlichen Grüßen' + f'\n{signature}', allowed_mentions=discord.AllowedMentions(users=[i.user], roles=False, everyone=False))
+            personnel = g.get_role(1583767596665274488)
+            signature = '<@&1583767596665274488>'
+            await ch.send(f'Guten Tag {i.user.mention},\n\n' + 'vielen Dank für Ihre Bewerbung und Ihr Interesse am Medical Department.\n\nFür die weitere Bearbeitung Ihrer Bewerbung benötigen wir folgende Unterlagen:\n\n• Foto Ihres Personalausweises\n• Foto Ihres Führerscheins\n• Führungszeugnis vom DOJ – PLZ 7248\n(Nicht älter als 48 Stunden)\n\nBitte reichen Sie die vollständigen Unterlagen innerhalb der nächsten 24 Stunden in diesem Ticket ein.\n\nBei Fragen stehen wir jederzeit zur Verfügung.\n\nMit freundlichen Grüßen' + f'\n{signature}', allowed_mentions=discord.AllowedMentions(users=[i.user], roles=[personnel] if personnel else False, everyone=False))
         elif kind == 'beschwerde':
             await ch.send(f'{i.user.mention}, ' + 'ihr Ticket wurde erfolgreich erstellt und wird von der zuständigen Stelle geprüft.\n\nBitte schildern Sie Ihr Anliegen möglichst detailliert. Teilen Sie uns mit, worauf sich Ihre Beschwerde oder Ihr Feedback bezieht, und geben Sie alle relevanten Informationen an, damit eine faire und transparente Bearbeitung gewährleistet werden kann.\n\nBitte fügen Sie, falls vorhanden, entsprechende Nachweise (z. B. Screenshots, Videos oder Zeugenangaben) hinzu.\n\nWir nehmen Ihr Anliegen ernst und bearbeiten es so schnell wie möglich.', allowed_mentions=discord.AllowedMentions(users=[i.user], roles=False, everyone=False))
+        if kind == 'bewerbung':
+            await ch.send(embed=discord.Embed(title=KINDS[kind][0],description=details,color=0xb91c1c),view=Controls(),allowed_mentions=discord.AllowedMentions.none())
         await i.followup.send(f'Dein Ticket: {ch.mention}',ephemeral=True)
 
 class Application(discord.ui.Modal,title='Bewerbung – VC Medical'):
@@ -80,7 +82,13 @@ class Inquiry(discord.ui.Modal):
     async def on_submit(self,i): await create(i,self.kind,self.details.value)
 
 class Panel(discord.ui.View):
-    def __init__(self): super().__init__(timeout=None)
+    def __init__(self, kind=None):
+        super().__init__(timeout=None)
+        if kind is not None:
+            selected = {'bewerbung': 'vc:apply', 'fragen': 'vc:ask', 'beschwerde': 'vc:complaint'}[kind]
+            for item in list(self.children):
+                if item.custom_id != selected:
+                    self.remove_item(item)
     @discord.ui.button(label='Bewerbung',emoji='📋',style=discord.ButtonStyle.success,custom_id='vc:apply')
     async def apply(self,i,b): await i.response.send_modal(Application())
     @discord.ui.button(label='Fragen',emoji='❓',style=discord.ButtonStyle.primary,custom_id='vc:ask')
@@ -215,6 +223,33 @@ async def ticketpanel(i:discord.Interaction):
         discord.Embed(title='Beschwerden',description='Sie können hier eine Beschwerde einreichen.\nBitte schildern Sie Ihr Anliegen ausführlich und sachlich, damit eine faire Bearbeitung erfolgen kann.\n\n• Art des Anliegens: Beschwerde oder Feedback\n• Betroffene Person(en) / Abteilung (falls zutreffend)\n• Datum und Uhrzeit des Vorfalls\n• Ausführliche Schilderung des Sachverhalts\n• Zeugen oder vorhandene Nachweise\n\nJede Meldung hilft uns, unsere Abläufe zu verbessern und uns weiterzuentwickeln.\n\nIhr Vice City MD Team',color=0xb91c1c),
         discord.Embed(description='❓ **Fragen** – Wir helfen dir weiter.\n\nBitte erstelle keine Tickets für akute Notfälle.',color=0xb91c1c),
     ],view=Panel())
+    await i.followup.send('Panel erstellt.',ephemeral=True)
+
+@bot.tree.command(name='bewerbungpanel',description='Bewerbung-Panel in diesem Kanal veröffentlichen',guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def bewerbungpanel(i:discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    await logs(i.guild)
+    await i.channel.send(embed=discord.Embed(title='Karriere im Vice City Medical Department',description='Sie möchten Menschen helfen und Teil eines super Teams werden?\n\nDann starten Sie noch heute Ihre Karriere bei uns.\n\n**Voraussetzungen**\n\nFür eine Bewerbung müssen folgende Voraussetzungen erfüllt sein:\n\n- Mindestalter von 18 Jahren\n- Gültiger Personalausweis\n- Gültiger Führerschein (PKW und LKW)\n- 2 Wochen straffrei\n- Aktuelles Führungszeugnis vom DOJ\n\n**Ihre Aufgaben bei uns**\n\n- Versorgung unserer Patienten\n- Einsätze als Fahrer eines Rettungswagens\n- Zusammenarbeit mit anderen Behörden\n- Teilnahme an Prüfungen und Events\n\nWir wünschen viel Erfolg und freuen uns auf Ihre Bewerbung.\n\nDirektion Medical Department',color=0xb91c1c),view=Panel('bewerbung'))
+    await i.followup.send('Panel erstellt.',ephemeral=True)
+
+@bot.tree.command(name='beschwerdepanel',description='Beschwerde-Panel in diesem Kanal veröffentlichen',guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def beschwerdepanel(i:discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    await logs(i.guild)
+    await i.channel.send(embed=discord.Embed(title='Beschwerden',description='Sie können hier eine Beschwerde einreichen.\nBitte schildern Sie Ihr Anliegen ausführlich und sachlich, damit eine faire Bearbeitung erfolgen kann.\n\n• Art des Anliegens: Beschwerde oder Feedback\n• Betroffene Person(en) / Abteilung (falls zutreffend)\n• Datum und Uhrzeit des Vorfalls\n• Ausführliche Schilderung des Sachverhalts\n• Zeugen oder vorhandene Nachweise\n\nJede Meldung hilft uns, unsere Abläufe zu verbessern und uns weiterzuentwickeln.\n\nIhr Vice City MD Team',color=0xb91c1c),view=Panel('beschwerde'))
+    await i.followup.send('Panel erstellt.',ephemeral=True)
+
+@bot.tree.command(name='fragenpanel',description='Fragen-Panel in diesem Kanal veröffentlichen',guild=GUILD)
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def fragenpanel(i:discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    await logs(i.guild)
+    await i.channel.send(embed=discord.Embed(description='❓ **Fragen** – Wir helfen dir weiter.\n\nBitte erstelle keine Tickets für akute Notfälle.',color=0xb91c1c),view=Panel('fragen'))
     await i.followup.send('Panel erstellt.',ephemeral=True)
 
 @bot.tree.command(name='abmeldungpanel', description='Abmelde-Panel in diesem Kanal veröffentlichen', guild=GUILD)
