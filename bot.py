@@ -996,4 +996,39 @@ async def freaky_boost_message(message):
     except discord.HTTPException:
         logging.exception('FreakyComedy: Boost-Nachricht fehlgeschlagen')
 
+# Abschiedsnachricht – ausschließlich FreakyComedy
+FREAKY_LEAVE_CHANNEL_ID = 1585769261086019698
+
+@bot.event
+async def on_member_remove(member):
+    if member.guild.id != FREAKY_GUILD_ID or member.bot:
+        return
+    channel = member.guild.get_channel(FREAKY_LEAVE_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        logging.warning('FreakyComedy: Abschiedskanal nicht gefunden')
+        return
+    try:
+        if not member.guild.chunked:
+            await member.guild.chunk(cache=True)
+        count = sum(not m.bot and m.id != member.id for m in member.guild.members)
+        name = discord.utils.escape_markdown(member.display_name)
+        embed = discord.Embed(
+            title='💜 Ein Freaky weniger!',
+            description=(f'**{name}** hat die FreakyComedy-Familie verlassen.\n\n'
+                         'Schade, dass Du gehst! Wir wünschen Dir alles Gute auf Deinem weiteren Weg.\n\n'
+                         'Unsere Tür bleibt für Dich offen – einmal Freaky, immer Freaky! 😈'),
+            color=0x9333ea, timestamp=discord.utils.utcnow())
+        embed.add_field(name='👥 Verbleibende Mitglieder', value=str(count), inline=False)
+        embed.set_footer(text='Dein Team FreakyComedy 💜')
+        embed.set_thumbnail(url=member.display_avatar.url)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'freaky_abschied.png')
+        if os.path.isfile(path):
+            embed.set_image(url='attachment://freaky_abschied.png')
+            await channel.send(embed=embed, file=discord.File(path, filename='freaky_abschied.png'), allowed_mentions=discord.AllowedMentions.none())
+        else:
+            logging.warning('FreakyComedy: Abschiedsbild fehlt')
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except (OSError, discord.HTTPException):
+        logging.exception('FreakyComedy: Abschiedsnachricht fehlgeschlagen')
+
 bot.run(os.environ['DISCORD_TOKEN'])
